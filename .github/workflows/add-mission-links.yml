@@ -1,0 +1,62 @@
+name: Add clickable links to mission titles
+on:
+  push:
+    paths:
+      - ".github/workflows/add-mission-links.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch-app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Patch app HTML inside compressed Pages wrapper
+        run: |
+          python - <<'PY'
+          import re, gzip, base64, pathlib
+          p = pathlib.Path("index.html")
+          wrapper = p.read_text()
+          m = re.search(r'atob\("([A-Za-z0-9+/=]+)"\)', wrapper)
+          if not m:
+              raise SystemExit("Compressed app payload not found")
+          html = gzip.decompress(base64.b64decode(m.group(1))).decode("utf-8")
+          old = '<b>${escapeHtml(m.title)}</b>'
+          new = '<b>${renderMissionTitle(m.title)}</b>'
+          if new not in html:
+              if old not in html:
+                  raise SystemExit("Mission title render point not found; no changes made")
+              html = html.replace(old, new, 1)
+          helper = """function renderMissionTitle(value){
+           const raw=String(value??"");
+           const urls=raw.match(/https?:\\/\\/[^\\s<>"']+/g)||[];
+           let title=escapeHtml(raw);
+           for(const url of urls){
+            const clean=url.replace(/[),.;!?]+$/g,"");
+            title=title.replace(escapeHtml(url), `<a class="mission-link" href="${escapeHtml(clean)}" target="_blank" rel="noopener noreferrer" aria-label="Buka tautan misi di tab baru">🔗 Buka tautan</a>`);
+           }
+           return title;
+          }"""
+          if "function renderMissionTitle(value)" not in html:
+              anchor = "function escapeHtml("
+              pos = html.find(anchor)
+              if pos < 0: raise SystemExit("escapeHtml helper not found")
+              end = html.find("\n", pos)
+              html = html[:end+1] + helper + "\n" + html[end+1:]
+          style = """<style>.mission-link{display:inline-flex;align-items:center;gap:5px;margin:7px 0 2px;padding:6px 10px;border-radius:8px;background:#eaf3fb;color:#21639b;font-weight:650;font-size:.92em;text-decoration:none;border:1px solid #cfe1f1}.mission-link:hover{text-decoration:underline;background:#dcecf9}</style>"""
+          if "mission-link{" not in html:
+              html = html.replace("</head>", style + "</head>", 1)
+          encoded = base64.b64encode(gzip.compress(html.encode("utf-8"), compresslevel=9, mtime=0)).decode("ascii")
+          wrapper = wrapper[:m.start(1)] + encoded + wrapper[m.end(1):]
+          p.write_text(wrapper)
+          print("Mission titles now render safe clickable external links.")
+          PY
+      - name: Commit patched app
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git commit -m "Make mission URLs clickable" || echo "No changes to commit"
+          git push
